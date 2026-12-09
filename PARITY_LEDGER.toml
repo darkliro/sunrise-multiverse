@@ -1,0 +1,512 @@
+# Multiverse-Core parity ledger for sunrise-multiverse.
+#
+# One [[row]] per unit of upstream behaviour this crate owns:
+#   kind = "command"   a /mv subcommand (name, aliases, usage, permission)
+#   kind = "domain"    a model, config, registry, engine or integration area
+#
+# Oracle: Multiverse-Core 5.x command surface (`/mv create|import|load|unload|
+# delete|tp|list|info|modify|gamerule|reload|confirm`) and its worlds.yml
+# settings model, read from the published plugin documentation and source.
+# Schema and scoring: parity/README.md. Checked by: tools/parity_check.py.
+#
+# status: "done" | "partial" | "todo" | "out-of-scope"
+#   out-of-scope = documented refusal, no Sunrise equivalent will be built
+# score: done = 1.0, partial = 0.5, todo = 0, out-of-scope = 0
+# weight: 1 (nice to have) .. 5 (a server cannot be run without it)
+# every "done" row must name at least one test that exists in src/ or tests/.
+
+##############################################################################
+# Commands: the /mv surface this crate implements.
+##############################################################################
+
+[[row]]
+id = "cmd.create"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv create <world> <environment>"
+aliases = ["create"]
+usage = "<world> <environment> [-g <plugin[:id]>] [-s <seed>] [-d <difficulty>] [-m <gamemode>]"
+permission = "multiverse.core.create"
+status = "done"
+weight = 5
+semantics = ["handler", "usage-text", "permission", "environment", "generator", "seed", "difficulty", "gamemode", "folder-conflict", "persistence"]
+tests = ["parses_create_with_flags", "create_persists_world_and_loads_it"]
+notes = "Creates the folder through WorldHost, registers the world loaded, and writes worlds.toml. A folder that already exists is refused with a pointer to /mv import instead of being adopted."
+
+[[row]]
+id = "cmd.import"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv import <world> <environment>"
+aliases = ["import"]
+usage = "<world> <environment>"
+permission = "multiverse.core.import"
+status = "done"
+weight = 4
+semantics = ["handler", "usage-text", "permission", "existing-folder", "environment", "persistence"]
+tests = ["import_requires_existing_directory", "create_import_load_unload_delete_lifecycle"]
+notes = "Adopts an existing world folder, then loads it. Missing folders and already-registered names are refused before any filesystem change."
+
+[[row]]
+id = "cmd.load"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv load <world>"
+aliases = ["load"]
+usage = "<world>"
+permission = "multiverse.core.load"
+status = "done"
+weight = 4
+semantics = ["handler", "usage-text", "permission", "not-found", "already-loaded", "host-load"]
+tests = ["create_import_load_unload_delete_lifecycle", "refuses_duplicate_and_missing_worlds"]
+notes = "Loads a registered but unloaded world, applying the stored settings through WorldHost."
+
+[[row]]
+id = "cmd.unload"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv unload <world>"
+aliases = ["unload"]
+usage = "<world>"
+permission = "multiverse.core.unload"
+status = "done"
+weight = 4
+semantics = ["handler", "usage-text", "permission", "not-loaded", "default-refusal", "players-inside"]
+tests = ["create_import_load_unload_delete_lifecycle", "refuses_unload_and_delete_of_default_world", "refuses_unload_or_delete_while_players_present"]
+notes = "Unloads a non-default world. A world with players inside is refused so nobody is dropped into a missing dimension."
+
+[[row]]
+id = "cmd.delete"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv delete <world>"
+aliases = ["delete"]
+usage = "<world>"
+permission = "multiverse.core.delete"
+status = "done"
+weight = 5
+semantics = ["handler", "usage-text", "permission", "default-refusal", "players-inside", "confirmation", "folder-removal", "inventory-purge"]
+tests = ["delete_requires_confirmation_and_expires", "refuses_unload_or_delete_while_players_present"]
+notes = "Requests a /mv confirm token, then unloads, deletes the folder, unregisters the world and purges its isolated inventories. The default world can never be deleted."
+
+[[row]]
+id = "cmd.tp"
+kind = "command"
+family = "movement"
+upstream = "/mv tp [player] <world>[:x,y,z[:yaw,pitch]]"
+aliases = ["tp", "teleport"]
+usage = "[player] <world>[:x,y,z[:yaw,pitch]]"
+permission = "multiverse.core.tp (+ multiverse.core.tp.other for another player)"
+status = "done"
+weight = 5
+semantics = ["handler", "usage-text", "permission", "self-teleport", "other-teleport", "coordinates", "target-must-be-loaded", "inventory-hook", "console-needs-player"]
+tests = ["teleport_requires_loaded_world_and_moves_player", "parses_teleport_player_and_coordinates", "console_teleport_requires_player_name_and_quitting_saves_inventory"]
+notes = "Coordinate suffix uses Sunrise's `x,y,z` / `x,y,z,yaw,pitch` form on one location token. Teleporting into an unloaded world is refused; console callers must name a player. A world change runs the inventory isolation hook."
+
+[[row]]
+id = "cmd.list"
+kind = "command"
+family = "inspect"
+upstream = "/mv list"
+aliases = ["list"]
+usage = ""
+permission = "multiverse.core.list"
+status = "done"
+weight = 3
+semantics = ["handler", "usage-text", "permission", "loaded-and-unloaded", "default-marker", "sorted"]
+tests = ["list_and_info_report_registry_state"]
+notes = "One deterministic line: every registered world with its loaded state and the default marker."
+
+[[row]]
+id = "cmd.info"
+kind = "command"
+family = "inspect"
+upstream = "/mv info <world>"
+aliases = ["info"]
+usage = "<world>"
+permission = "multiverse.core.info"
+status = "done"
+weight = 3
+semantics = ["handler", "usage-text", "permission", "settings", "gamerules", "status", "default-marker"]
+tests = ["list_and_info_report_registry_state"]
+notes = "Prints every setting stored in the registry, including the full gamerule map and the runtime load state."
+
+[[row]]
+id = "cmd.modify"
+kind = "command"
+family = "settings"
+upstream = "/mv modify <world> set|reset <property> [value]"
+aliases = ["modify"]
+usage = "<world> <set|reset> <property> [value]"
+permission = "multiverse.core.modify"
+status = "done"
+weight = 4
+semantics = ["handler", "usage-text", "permission", "set", "reset", "property-aliases", "immutable-properties", "host-apply", "persistence"]
+tests = ["modify_updates_property_and_persists", "parses_modify_set_reset_and_rejects_add"]
+notes = "Mutates difficulty, gamemode, spawn, pvp, animals, monsters, auto-load and keep-spawn-in-memory. environment/generator/seed are fixed at creation. add/remove/clear are refused with usage text."
+
+[[row]]
+id = "cmd.gamerule"
+kind = "command"
+family = "settings"
+upstream = "/mv gamerule <rule> <value> [-w <world>]"
+aliases = ["gamerule"]
+usage = "<rule> <value> [-w <world>]"
+permission = "multiverse.core.gamerule"
+status = "done"
+weight = 4
+semantics = ["handler", "usage-text", "permission", "world-flag", "actor-world-default", "known-rules", "type-check", "host-apply", "persistence"]
+tests = ["gamerule_uses_actor_world_and_validates_rule", "parses_gamerule_with_world_flag", "rejects_unknown_gamerule_and_type_mismatch"]
+notes = "Without -w the actor's current world is used, falling back to the default world. Rule names are canonicalized case-insensitively and typed against the shipped vanilla catalog."
+
+[[row]]
+id = "cmd.reload"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv reload"
+aliases = ["reload"]
+usage = ""
+permission = "multiverse.core.reload"
+status = "done"
+weight = 3
+semantics = ["handler", "usage-text", "permission", "add", "update", "remove", "auto-load", "default-replacement", "loaded-stale-refusal"]
+tests = ["reload_adds_updates_and_unloads_removed_worlds"]
+notes = "Re-reads worlds.toml. Loaded worlds that disappeared from the file stay loaded with a warning; unloaded stale worlds are dropped. A removed default world is replaced by the first remaining entry."
+
+[[row]]
+id = "cmd.confirm"
+kind = "command"
+family = "lifecycle"
+upstream = "/mv confirm"
+aliases = ["confirm"]
+usage = ""
+permission = "multiverse.core.confirm"
+status = "done"
+weight = 3
+semantics = ["handler", "usage-text", "permission", "actor-binding", "ttl-expiry", "consume-once"]
+tests = ["delete_requires_confirmation_and_expires", "refuses_unload_and_delete_of_default_world"]
+notes = "A pending action is bound to the actor that requested it and expires 30 seconds after the request. /mv confirm without a request is refused."
+
+##############################################################################
+# Domain: config, model, registry, engine and inventory areas.
+##############################################################################
+
+[[row]]
+id = "config.worlds_file"
+kind = "domain"
+family = "config"
+upstream = "worlds.yml / world defaults"
+status = "done"
+weight = 5
+semantics = ["toml-schema", "environments", "generator", "seed", "difficulty", "gamemode", "spawn", "pvp", "animals", "monsters", "auto-load", "keep-spawn-in-memory", "gamerules", "roundtrip", "atomic-write"]
+tests = ["parses_full_worlds_file_and_roundtrips", "applies_defaults_for_missing_settings"]
+notes = "worlds.toml mirrors the upstream worlds.yml settings. Every field is optional and defaults exactly like the in-memory WorldSettings. Writes go through a temp file and rename."
+
+[[row]]
+id = "config.validation"
+kind = "domain"
+family = "config"
+upstream = "worlds.yml validation"
+status = "done"
+weight = 4
+semantics = ["world-name", "case-insensitive-uniqueness", "environment", "difficulty", "spawn-bounds", "gamerule-catalog", "generator-syntax"]
+tests = ["rejects_invalid_spawn_and_environment_values", "rejects_case_insensitive_duplicate_worlds", "rejects_unknown_gamerule_and_type_mismatch"]
+notes = "The whole file is validated before the registry is touched, so a bad entry cannot half-apply. Case-insensitive duplicates are refused."
+
+[[row]]
+id = "model.world_name"
+kind = "domain"
+family = "model"
+upstream = "WorldManager world-name rules"
+status = "done"
+weight = 5
+semantics = ["charset", "length", "path-traversal-refusal", "leading-dot-refusal", "case-insensitive-lookup"]
+tests = ["world_name_rejects_path_traversal_and_illegal_characters"]
+notes = "World names are a validated newtype; `..`, separators, spaces and leading dots are rejected before any filesystem operation, so delete/import cannot escape the world container."
+
+[[row]]
+id = "model.settings"
+kind = "domain"
+family = "model"
+upstream = "BukkitWorldConfiguration / modify properties"
+status = "done"
+weight = 4
+semantics = ["environment", "generator", "difficulty", "gamemode", "spawn", "pvp", "animals", "monsters", "auto-load", "keep-spawn-in-memory", "property-aliases", "reset"]
+tests = ["modify_updates_property_and_persists", "applies_defaults_for_missing_settings"]
+notes = "Property parsing accepts kebab-case, snake_case and camelCase spellings; reset restores the documented default. environment/generator/seed are refused as immutable."
+
+[[row]]
+id = "model.gamerules"
+kind = "domain"
+family = "model"
+upstream = "GameRule registry"
+status = "done"
+weight = 3
+semantics = ["known-catalog", "case-insensitive-lookup", "boolean-rules", "integer-rules", "type-check", "canonical-storage"]
+tests = ["rejects_unknown_gamerule_and_type_mismatch", "gamerule_uses_actor_world_and_validates_rule"]
+notes = "51+ vanilla rules with their real types. Unknown rules are refused rather than passed through, and stored keys are canonical camelCase."
+
+[[row]]
+id = "registry.lifecycle"
+kind = "domain"
+family = "registry"
+upstream = "WorldManager registry"
+status = "done"
+weight = 5
+semantics = ["insert", "remove", "case-insensitive-get", "loaded-state", "duplicate-refusal", "missing-refusal"]
+tests = ["create_import_load_unload_delete_lifecycle", "refuses_duplicate_and_missing_worlds"]
+notes = "The registry is the single source of truth for which worlds exist and which are loaded; it never performs host side effects itself."
+
+[[row]]
+id = "registry.default_world"
+kind = "domain"
+family = "registry"
+upstream = "Multiverse default world handling"
+status = "done"
+weight = 5
+semantics = ["first-world-default", "world-name-preference", "refuse-unload", "refuse-delete", "replacement-on-reload"]
+tests = ["refuses_unload_and_delete_of_default_world", "reload_adds_updates_and_unloads_removed_worlds"]
+notes = "A world literally named `world` becomes the default when present, otherwise the first registered entry. The default can never be unloaded or deleted."
+
+[[row]]
+id = "registry.players"
+kind = "domain"
+family = "registry"
+upstream = "world player counts"
+status = "done"
+weight = 4
+semantics = ["players-in-world", "unload-refusal", "delete-refusal"]
+tests = ["refuses_unload_or_delete_while_players_present"]
+notes = "The host reports occupancy; unload and delete refuse while players are inside so the server never strands an entity."
+
+[[row]]
+id = "engine.persistence"
+kind = "domain"
+family = "engine"
+upstream = "worlds.yml auto-save"
+status = "done"
+weight = 4
+semantics = ["create-writes", "modify-writes", "gamerule-writes", "delete-writes", "in-memory-mode", "write-warning"]
+tests = ["create_persists_world_and_loads_it", "modify_updates_property_and_persists"]
+notes = "Engines opened with a path persist after every mutating command; in-memory engines skip I/O. A failed write is returned as a warning and never rolls back a live world change."
+
+[[row]]
+id = "engine.permissions"
+kind = "domain"
+family = "engine"
+upstream = "plugin.yml permission nodes"
+status = "done"
+weight = 4
+semantics = ["one-node-per-subcommand", "admin-bypass", "other-player-teleport-node", "console-admin"]
+tests = ["permission_nodes_gate_subcommands"]
+notes = "Permissions live in the transport-neutral Actor, one node per subcommand. Sunrise-permissions can translate them at the adapter boundary."
+
+[[row]]
+id = "inventory.isolation"
+kind = "domain"
+family = "inventory"
+upstream = "Multiverse-Inventories per-world inventories"
+status = "done"
+weight = 5
+semantics = ["hook-trait", "save-on-world-change", "load-on-world-change", "empty-bucket", "engine-integration"]
+tests = ["per_world_inventory_saves_and_restores_on_teleport", "player_quit_persists_current_inventory"]
+notes = "InventoryIsolation is the seam a server plugs into. The bundled PerWorldInventory stores one bucket per (player, world) and the engine swaps inventories on every world change."
+
+[[row]]
+id = "inventory.shared"
+kind = "domain"
+family = "inventory"
+upstream = "Multiverse-Core shared inventory default"
+status = "done"
+weight = 3
+semantics = ["no-hook-default", "shared-inventory"]
+tests = ["shared_inventory_is_preserved_across_worlds"]
+notes = "Without a hook the engine never touches inventory, matching Core without Multiverse-Inventories."
+
+[[row]]
+id = "inventory.purge"
+kind = "domain"
+family = "inventory"
+upstream = "world deletion cleanup"
+status = "done"
+weight = 3
+semantics = ["purge-one-world", "keep-other-worlds"]
+tests = ["purge_world_drops_only_that_world"]
+notes = "Deleting a world drops exactly that world's buckets, including after a reload removes an unloaded world."
+
+[[row]]
+id = "parse.tokenizer"
+kind = "domain"
+family = "parse"
+upstream = "Bukkit command parsing"
+status = "done"
+weight = 3
+semantics = ["quotes", "escaped-quotes", "whitespace", "unterminated-quote-refusal", "optional-mv-prefix"]
+tests = ["tokenizer_handles_quotes_and_rejects_unterminated", "rejects_unknown_subcommand_and_bad_flags"]
+notes = "The tokenizer is transport-neutral and refuses malformed input instead of guessing. `/mv` and `mv` prefixes are both accepted."
+
+##############################################################################
+# Documented refusals: rows exist so nobody re-opens them by accident.
+##############################################################################
+
+[[row]]
+id = "cmd.spawn"
+kind = "command"
+family = "movement"
+upstream = "/mv spawn"
+aliases = ["spawn"]
+usage = ""
+permission = "multiverse.core.spawn"
+status = "out-of-scope"
+weight = 2
+semantics = ["handler"]
+tests = []
+notes = "Refused: Sunrise returns players to the world spawn through its own spawn/teleport service, not a second /mv path."
+
+[[row]]
+id = "cmd.setspawn"
+kind = "command"
+family = "movement"
+upstream = "/mv setspawn"
+aliases = ["setspawn"]
+usage = ""
+permission = "multiverse.core.setspawn"
+status = "out-of-scope"
+weight = 2
+semantics = ["handler"]
+tests = []
+notes = "Refused: spawn is edited with /mv modify <world> set spawn <x,y,z>, which is persisted and applied through the same path as the rest of the settings."
+
+[[row]]
+id = "cmd.who"
+kind = "command"
+family = "inspect"
+upstream = "/mv who"
+aliases = ["who"]
+usage = ""
+permission = "multiverse.core.who"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: listing players per world belongs to the server's player-list command; /mv info already reports occupancy-sensitive load state."
+
+[[row]]
+id = "cmd.coordinate"
+kind = "command"
+family = "movement"
+upstream = "/mv coordinate"
+aliases = ["coordinate"]
+usage = ""
+permission = "multiverse.core.coordinate"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: coordinate scaling/offset is a transport concern; /mv tp already accepts absolute coordinates."
+
+[[row]]
+id = "cmd.purge"
+kind = "command"
+family = "admin"
+upstream = "/mv purge"
+aliases = ["purge"]
+usage = ""
+permission = "multiverse.core.purge"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: entity purging is owned by the entity/performance plugin rather than the world manager."
+
+[[row]]
+id = "cmd.version"
+kind = "command"
+family = "admin"
+upstream = "/mv version"
+aliases = ["version"]
+usage = ""
+permission = "multiverse.core.version"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: version reporting belongs to the server's plugin inventory, not a per-feature crate."
+
+[[row]]
+id = "cmd.config"
+kind = "command"
+family = "admin"
+upstream = "/mv config / /mv debug"
+aliases = ["config", "debug"]
+usage = ""
+permission = "multiverse.core.config"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: there is no Bukkit config.yml to edit; worlds.toml is validated on load and rewritten atomically, and debug logging is the server's concern."
+
+[[row]]
+id = "cmd.env"
+kind = "command"
+family = "settings"
+upstream = "/mv env"
+aliases = ["env"]
+usage = ""
+permission = "multiverse.core.env"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: environment is fixed at creation and visible in /mv info; changing it under a live world would rebuild the dimension."
+
+[[row]]
+id = "cmd.anchor"
+kind = "command"
+family = "movement"
+upstream = "/mv anchor"
+aliases = ["anchor"]
+usage = ""
+permission = "multiverse.core.anchor"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: respawn anchors are player state, not world configuration."
+
+[[row]]
+id = "cmd.silent"
+kind = "command"
+family = "admin"
+upstream = "/mv silent"
+aliases = ["silent"]
+usage = ""
+permission = "multiverse.core.silent"
+status = "out-of-scope"
+weight = 1
+semantics = ["handler"]
+tests = []
+notes = "Refused: command output silencing is applied by the command adapter that calls this crate."
+
+[[row]]
+id = "flag.world-type"
+kind = "domain"
+family = "config"
+upstream = "-t <FLAT|NORMAL|LARGE_BIOME|AMPLIFIED>"
+status = "out-of-scope"
+weight = 2
+semantics = ["create-flag"]
+tests = []
+notes = "Refused: Sunrise worlds are described by environment + generator; Bukkit's world-type enum is not part of the port. The generator spec covers flat/custom terrain."
+
+[[row]]
+id = "cmd.modify.lists"
+kind = "domain"
+family = "settings"
+upstream = "modify add|remove|clear (aliases, hidden, ignored-groups)"
+status = "out-of-scope"
+weight = 2
+semantics = ["list-properties"]
+tests = []
+notes = "Refused: list-valued properties (aliases, hidden, ignored-groups) do not exist in the Sunrise world model; /mv modify answers with usage instead of silently ignoring them."

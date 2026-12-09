@@ -1,0 +1,16 @@
+[package]
+name = "sunrise-multiverse"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "PolyForm-Shield-1.0.0"
+description = "A first-party, Multiverse-Core-parity world manager for Sunrise servers"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
