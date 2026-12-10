@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use sunrise_plugin_sdk::prelude::{
-    ArgSpec, ArgumentType, CommandActor, CommandContext, CommandResult, CommandSpec, Difficulty,
-    GameRuleValue as SdkGameRuleValue, Location, Plugin, PluginContext, PluginMeta, SdkError,
-    SdkResult, ServerContext, WorldId,
+    ApiVersion, ArgSpec, ArgumentType, CommandActor, CommandContext, CommandResult, CommandSpec,
+    Difficulty, GameRuleValue as SdkGameRuleValue, Location, Plugin, PluginContext, PluginMeta,
+    SdkError, SdkResult, ServerContext, WorldId,
 };
 
 use crate::config::WorldsFile;
@@ -188,7 +188,8 @@ impl MultiversePlugin {
 
     pub fn with_service(service: Arc<WorldManagerService>) -> Self {
         Self {
-            meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION")),
+            meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
+                .with_api_version(ApiVersion::new(3, 5)),
             service,
         }
     }
