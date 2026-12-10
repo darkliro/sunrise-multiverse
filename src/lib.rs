@@ -11,6 +11,7 @@ pub mod gamerules;
 pub mod host;
 pub mod inventory;
 pub mod registry;
+pub mod sdk_plugin;
 pub mod world;
 
 pub use commands::{ArgCursor, MvCommand, parse, tokenize};
@@ -20,6 +21,7 @@ pub use error::MultiverseError;
 pub use host::{HostError, MemoryHost, TeleportRecord, WorldHost};
 pub use inventory::{Inventory, InventoryError, InventoryIsolation, PerWorldInventory};
 pub use registry::{WorldRecord, WorldRegistry};
+pub use sdk_plugin::{MultiversePlugin, WorldManagerService};
 pub use world::{
     Difficulty, Environment, GameRuleValue, Gamemode, GeneratorSpec, SpawnLocation, WorldName,
     WorldSettings,

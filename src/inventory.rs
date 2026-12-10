@@ -34,7 +34,7 @@ impl Inventory {
     }
 }
 
-pub trait InventoryIsolation {
+pub trait InventoryIsolation: Send {
     fn save(
         &mut self,
         player: &str,
