@@ -80,10 +80,10 @@ impl CommandResponse {
 }
 
 #[derive(Debug, Clone)]
-struct PendingDelete {
-    world: WorldName,
-    actor: String,
-    expires_at: u64,
+pub struct PendingDelete {
+    pub world: WorldName,
+    pub actor: String,
+    pub expires_at: u64,
 }
 
 pub struct MultiverseEngine<H: WorldHost> {
@@ -105,6 +105,19 @@ impl<H: WorldHost> MultiverseEngine<H> {
             inventory: None,
             inventories: BTreeMap::new(),
             config_path: None,
+            now_ms: 0,
+            pending: None,
+            startup_warnings: Vec::new(),
+        }
+    }
+
+    pub fn from_registry(host: H, registry: WorldRegistry, config_path: Option<PathBuf>) -> Self {
+        Self {
+            host,
+            registry,
+            inventory: None,
+            inventories: BTreeMap::new(),
+            config_path,
             now_ms: 0,
             pending: None,
             startup_warnings: Vec::new(),
@@ -150,6 +163,18 @@ impl<H: WorldHost> MultiverseEngine<H> {
 
     pub fn registry(&self) -> &WorldRegistry {
         &self.registry
+    }
+
+    pub fn set_pending(&mut self, pending: Option<PendingDelete>) {
+        self.pending = pending;
+    }
+
+    pub fn into_parts(self) -> (WorldRegistry, Option<PendingDelete>) {
+        (self.registry, self.pending)
+    }
+
+    pub fn into_registry(self) -> WorldRegistry {
+        self.registry
     }
 
     pub fn startup_warnings(&self) -> &[String] {
