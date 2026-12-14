@@ -17,17 +17,20 @@ Every implemented and deliberately refused upstream behaviour is tracked in [`PA
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v3.5.0.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v5.0.0.
 
 | Item | Value |
 |---|---|
 | `Plugin` struct | `MultiversePlugin` |
-| Declared API version | `ApiVersion::new(3, 5)` |
+| Declared API version | `ApiVersion::new(5, 0)` |
 | Registered service | `Arc<WorldManagerService>` (`ctx.register_service`) |
 | `soft_depends` | none |
 | Command | `/mv` (alias `/multiverse`) |
 
 The binding drives the live `ServerContext`: worlds are created, unloaded and deleted on the server, teleports go through the player handle, and every mutation is written back to `worlds.toml`. On enable it opens `<data_dir>/worlds.toml`, registers the service and command; on disable it unloads the tracked worlds, saves and forgets all state.
+
+`Cargo.toml` requires `sunrise-plugin-sdk ^5.0.0` and `Cargo.lock` pins 5.0.0. A 5.0 host rejects
+4.x declarations, so this build loads only on an SDK 5.0 host.
 
 ## Commands
 

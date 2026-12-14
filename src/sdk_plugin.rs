@@ -1,4 +1,4 @@
-//! `sunrise-plugin-sdk` v3.5.0 host binding for the multiverse world manager engine.
+//! `sunrise-plugin-sdk` v5.0.0 host binding for the multiverse world manager engine.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -171,7 +171,7 @@ impl Default for WorldManagerService {
     }
 }
 
-/// `sunrise-plugin-sdk` v3.5.0 host binding for `sunrise-multiverse`.
+/// `sunrise-plugin-sdk` v5.0.0 host binding for `sunrise-multiverse`.
 pub struct MultiversePlugin {
     meta: PluginMeta,
     service: Arc<WorldManagerService>,
@@ -189,7 +189,7 @@ impl MultiversePlugin {
     pub fn with_service(service: Arc<WorldManagerService>) -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(4, 0)),
+                .with_api_version(ApiVersion::new(5, 0)),
             service,
         }
     }
