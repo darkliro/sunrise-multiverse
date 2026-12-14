@@ -1,9 +1,10 @@
-//! `sunrise-plugin-sdk v6.0.0 host binding for the multiverse world manager engine.
+//! `sunrise-plugin-sdk` v7.0.0 host binding for the multiverse world manager engine.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use sunrise_plugin_sdk::chunk_world::{ChunkTicketOwner, WorldCreateOptions};
 use sunrise_plugin_sdk::prelude::{
     ApiVersion, ArgSpec, ArgumentType, CommandActor, CommandContext, CommandResult, CommandSpec,
     Difficulty, GameRuleValue as SdkGameRuleValue, Location, Plugin, PluginContext, PluginMeta,
@@ -40,6 +41,7 @@ struct ServiceState {
     registry: WorldRegistry,
     config_path: Option<PathBuf>,
     pending: Option<PendingDelete>,
+    owner: Option<ChunkTicketOwner>,
 }
 
 impl Default for ServiceState {
@@ -48,6 +50,7 @@ impl Default for ServiceState {
             registry: WorldRegistry::new(),
             config_path: None,
             pending: None,
+            owner: None,
         }
     }
 }
@@ -98,6 +101,10 @@ impl WorldManagerService {
     }
 
     /// Replaces the tracked registry, typically from the persisted worlds file in `on_enable`.
+    pub fn set_owner(&self, owner: ChunkTicketOwner) {
+        self.lock().owner = Some(owner);
+    }
+
     pub fn configure(&self, registry: WorldRegistry, config_path: PathBuf) {
         let mut state = self.lock();
         state.registry = registry;
@@ -123,13 +130,17 @@ impl WorldManagerService {
 
     /// Unloads tracked worlds from the live server, persists, and forgets all state.
     pub fn shutdown(&self, server: &mut dyn ServerContext) -> Result<(), MultiverseError> {
-        let names: Vec<WorldName> = {
+        let (names, owner) = {
             let state = self.lock();
-            state.registry.loaded_names().cloned().collect()
+            (state.registry.loaded_names().cloned().collect::<Vec<_>>(), state.owner.clone())
         };
-        for name in names {
-            if let Ok(id) = WorldId::new(name.as_str()) {
-                let _ = server.unload_world(&id);
+        if let Some(owner) = owner {
+            for name in names {
+                if let Ok(id) = WorldId::new(name.as_str()) {
+                    if let Some(host) = server.chunk_world_host() {
+                        let _ = host.unload_world(&owner, &id);
+                    }
+                }
             }
         }
         self.save()?;
@@ -144,9 +155,10 @@ impl WorldManagerService {
         input: &str,
     ) -> Result<CommandResponse, MultiverseError> {
         let mut state = self.lock();
+        let owner = state.owner.clone();
         let registry = std::mem::take(&mut state.registry);
         let mut engine = MultiverseEngine::from_registry(
-            ServerHost::new(server),
+            ServerHost::new(server, owner),
             registry,
             state.config_path.clone(),
         );
@@ -171,7 +183,7 @@ impl Default for WorldManagerService {
     }
 }
 
-/// `sunrise-plugin-sdk v6.0.0 host binding for `sunrise-multiverse`.
+/// `sunrise-plugin-sdk` v7.0.0 host binding for `sunrise-multiverse`.
 pub struct MultiversePlugin {
     meta: PluginMeta,
     service: Arc<WorldManagerService>,
@@ -189,7 +201,7 @@ impl MultiversePlugin {
     pub fn with_service(service: Arc<WorldManagerService>) -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(6, 0)),
+                .with_api_version(ApiVersion::new(7, 0)),
             service,
         }
     }
@@ -216,11 +228,16 @@ impl Plugin for MultiversePlugin {
             SdkError::ConfigError(format!("could not create {}: {error}", data_dir.display()))
         })?;
         let path = data_dir.join("worlds.toml");
+        let owner = ctx.chunk_ticket_owner();
         let registry = {
-            let engine = MultiverseEngine::open(ServerHost::new(ctx.server()), path.clone())
+            let engine = MultiverseEngine::open(
+                ServerHost::new(ctx.server(), Some(owner.clone())),
+                path.clone(),
+            )
                 .map_err(|error| SdkError::PluginError(error.to_string()))?;
             engine.into_registry()
         };
+        self.service.set_owner(owner);
         self.service.configure(registry, path);
 
         ctx.register_service(Arc::clone(&self.service))?;
@@ -300,10 +317,11 @@ fn error_result(error: MultiverseError) -> CommandResult {
 struct ServerHost<'a> {
     server: &'a mut dyn ServerContext,
     players: BTreeMap<String, WorldName>,
+    owner: Option<ChunkTicketOwner>,
 }
 
 impl<'a> ServerHost<'a> {
-    fn new(server: &'a mut dyn ServerContext) -> Self {
+    fn new(server: &'a mut dyn ServerContext, owner: Option<ChunkTicketOwner>) -> Self {
         let mut players = BTreeMap::new();
         for reference in server.online_players() {
             let mut world = None;
@@ -316,7 +334,7 @@ impl<'a> ServerHost<'a> {
                 players.insert(reference.name, world);
             }
         }
-        Self { server, players }
+        Self { server, players, owner }
     }
 
     fn world_id(name: &WorldName) -> Result<WorldId, HostError> {
@@ -374,8 +392,14 @@ impl WorldHost for ServerHost<'_> {
         settings: &WorldSettings,
     ) -> Result<(), HostError> {
         let id = Self::world_id(name)?;
+        let owner = self
+            .owner
+            .clone()
+            .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
         self.server
-            .create_world(&id)
+            .chunk_world_host()
+            .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
+            .create_world(&owner, &id, WorldCreateOptions::new())
             .map_err(|error| HostError(error.to_string()))?;
         self.apply(name, settings)
     }
@@ -384,8 +408,14 @@ impl WorldHost for ServerHost<'_> {
         let already_loaded = self.is_loaded(name);
         let id = Self::world_id(name)?;
         if !already_loaded {
+            let owner = self
+                .owner
+                .clone()
+                .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
             self.server
-                .create_world(&id)
+                .chunk_world_host()
+                .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
+                .create_world(&owner, &id, WorldCreateOptions::new())
                 .map_err(|error| HostError(error.to_string()))?;
         }
         self.apply(name, settings)
@@ -393,7 +423,16 @@ impl WorldHost for ServerHost<'_> {
 
     fn unload_world(&mut self, name: &WorldName) -> Result<(), HostError> {
         let id = Self::world_id(name)?;
-        match self.server.unload_world(&id) {
+        let owner = self
+            .owner
+            .clone()
+            .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
+        match self
+            .server
+            .chunk_world_host()
+            .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
+            .unload_world(&owner, &id)
+        {
             Ok(true) => Ok(()),
             Ok(false) => Err(HostError(format!(
                 "world '{}' is not loaded on the server",
@@ -405,8 +444,14 @@ impl WorldHost for ServerHost<'_> {
 
     fn delete_world(&mut self, name: &WorldName) -> Result<(), HostError> {
         let id = Self::world_id(name)?;
+        let owner = self
+            .owner
+            .clone()
+            .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
         self.server
-            .delete_world(&id)
+            .chunk_world_host()
+            .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
+            .delete_world(&owner, &id)
             .map(|_| ())
             .map_err(|error| HostError(error.to_string()))
     }
