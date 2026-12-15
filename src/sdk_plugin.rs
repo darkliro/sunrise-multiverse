@@ -201,7 +201,7 @@ impl MultiversePlugin {
     pub fn with_service(service: Arc<WorldManagerService>) -> Self {
         Self {
             meta: PluginMeta::new(Self::NAME, env!("CARGO_PKG_VERSION"))
-                .with_api_version(ApiVersion::new(7, 0)),
+                .with_api_version(ApiVersion::new(8, 0)),
             service,
         }
     }

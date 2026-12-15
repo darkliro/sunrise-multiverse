@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-sunrise-plugin-sdk = { path = "../sunrise-plugin-sdk", version = "7.0.0" }
+sunrise-plugin-sdk = { path = "../sunrise-plugin-sdk", version = "8.0.0" }
 toml = "1"
 
 [lints.clippy]
