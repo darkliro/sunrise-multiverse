@@ -10,27 +10,26 @@ Multiverse-Core is the Bukkit plugin that owns world creation, loading, teleport
 - **Settings and validation** — spawn location, PvP, difficulty, environment, gamemodes and the vanilla gamerule catalog, validated before anything touches the server.
 - **`worlds.toml`** — parse, validate, serialize and write atomically, with case-insensitive duplicate detection.
 - **Registry** — case-insensitive world names, load state, default world, and an in-memory `MemoryHost` for tests.
-- **Inventory isolation** — an `InventoryIsolation` hook plus a bundled `PerWorldInventory` that saves and restores one bucket per (player, world); without a hook inventories stay shared, matching Core without Multiverse-Inventories.
+- **Inventory isolation** — an `InventoryIsolation` hook plus a bundled `PerWorldInventory` that saves and restores one bucket per (player, world). `PerWorldInventory::new()` is in-memory; `PerWorldInventory::open(path)` persists buckets to an atomic `inventories.toml`. Without a hook inventories stay shared, matching Core without Multiverse-Inventories.
 - **Delete confirmation** — `/mv delete` arms a pending delete that a second `/mv confirm` (same actor, 30 seconds) executes.
 
 Every implemented and deliberately refused upstream behaviour is tracked in [`PARITY_LEDGER.toml`](PARITY_LEDGER.toml).
 
 ## sunrise-plugin-sdk integration
 
-Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) v5.0.0.
+Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) 8.1.2.
 
 | Item | Value |
 |---|---|
 | `Plugin` struct | `MultiversePlugin` |
-| Declared API version | `ApiVersion::new(5, 0)` |
+| Declared API version | `ApiVersion::new(8, 0)` |
 | Registered service | `Arc<WorldManagerService>` (`ctx.register_service`) |
 | `soft_depends` | none |
 | Command | `/mv` (alias `/multiverse`) |
 
-The binding drives the live `ServerContext`: worlds are created, unloaded and deleted on the server, teleports go through the player handle, and every mutation is written back to `worlds.toml`. On enable it opens `<data_dir>/worlds.toml`, registers the service and command; on disable it unloads the tracked worlds, saves and forgets all state.
+The binding drives the live `ServerContext`: worlds are created, loaded, unloaded and deleted through `ChunkWorldHost`, teleports go through the player handle, and every mutation is written back to `worlds.toml`. On enable it adopts a `ChunkTicketOwner`, tracks each world's `WorldUuid`, opens `<data_dir>/worlds.toml` and `<data_dir>/inventories.toml`, and registers the service and command. On disable it unloads the tracked worlds, saves `worlds.toml`, and forgets all registry, owner and UUID state.
 
-`Cargo.toml` requires `sunrise-plugin-sdk ^5.0.0` and `Cargo.lock` pins 5.0.0. A 5.0 host rejects
-4.x declarations, so this build loads only on an SDK 5.0 host.
+`Cargo.toml` requires `sunrise-plugin-sdk ^8.1.2` (local path dependency) and `Cargo.lock` pins 8.1.2. The plugin declares `ApiVersion::new(8, 0)`, which SDK 8.x hosts accept.
 
 ## Commands
 
@@ -39,7 +38,7 @@ All commands run under `/mv` (alias `/multiverse`). Console is treated as an adm
 | Subcommand | Permission | Description |
 |---|---|---|
 | `/mv create <world> <environment> [-g <plugin[:id]>] [-s <seed>] [-d <difficulty>] [-m <gamemode>]` | `multiverse.core.create` | Creates and loads a new world; refuses an existing folder and points at `/mv import` |
-| `/mv import <world> <environment>` | `multiverse.core.import` | Adopts an existing world folder and loads it |
+| `/mv import <world> <environment>` | `multiverse.core.import` | Adopts an existing world folder and loads it, including an unloaded world via `ChunkWorldHost::load_world` |
 | `/mv load <world>` | `multiverse.core.load` | Loads a registered world |
 | `/mv unload <world>` | `multiverse.core.unload` | Unloads a world; refused for the default world or while players are inside |
 | `/mv delete <world>` | `multiverse.core.delete` | Arms a deletion that `/mv confirm` completes within 30 seconds |
@@ -55,7 +54,9 @@ Documented refusals (`/mv spawn`, `/mv setspawn`, `/mv who`, `/mv purge`, `/mv v
 
 ## Persistence
 
-Worlds and their settings live in `<data_dir>/worlds.toml`. The file is read and validated on enable (a missing file starts an empty registry with a warning), rewritten atomically through `worlds.toml.tmp` on every mutation, and saved again on disable after the tracked worlds are unloaded. Deleting a world also drops that world's inventory buckets.
+Worlds and their settings live in `<data_dir>/worlds.toml`. The file is read and validated on enable (a missing file starts an empty registry with a warning), rewritten atomically through `worlds.toml.tmp` on every mutation, and saved again on disable after the tracked worlds are unloaded.
+
+Per-world player inventories live in `<data_dir>/inventories.toml`, written atomically through `inventories.toml.tmp` on every save or world purge. The plugin opens that disk-backed `PerWorldInventory` on enable and per dispatch, so isolated inventories survive reloads and restarts. Deleting a world, or removing an unloaded world through `/mv reload`, purges that world's buckets from the file while keeping other worlds intact.
 
 ## Folia
 

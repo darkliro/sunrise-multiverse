@@ -1,4 +1,7 @@
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
 
 use crate::world::WorldName;
 
@@ -13,8 +16,9 @@ impl std::fmt::Display for InventoryError {
 
 impl std::error::Error for InventoryError {}
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
+    #[serde(default)]
     pub items: Vec<String>,
 }
 
@@ -48,11 +52,48 @@ pub trait InventoryIsolation: Send {
 #[derive(Debug, Clone, Default)]
 pub struct PerWorldInventory {
     buckets: BTreeMap<(String, WorldName), Inventory>,
+    path: Option<PathBuf>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct InventoriesFile {
+    #[serde(default)]
+    entries: Vec<InventoryEntry>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct InventoryEntry {
+    player: String,
+    world: WorldName,
+    inventory: Inventory,
 }
 
 impl PerWorldInventory {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Opens a disk-backed store, reading any existing buckets from `path`.
+    pub fn open(path: impl Into<PathBuf>) -> Result<Self, InventoryError> {
+        let path = path.into();
+        let mut store = Self {
+            buckets: BTreeMap::new(),
+            path: Some(path.clone()),
+        };
+        if path.exists() {
+            let text = std::fs::read_to_string(&path).map_err(|error| {
+                InventoryError(format!("could not read {}: {error}", path.display()))
+            })?;
+            let file: InventoriesFile = toml::from_str(&text).map_err(|error| {
+                InventoryError(format!("could not parse {}: {error}", path.display()))
+            })?;
+            for entry in file.entries {
+                store
+                    .buckets
+                    .insert((entry.player, entry.world), entry.inventory);
+            }
+        }
+        Ok(store)
     }
 
     pub fn stored_worlds(&self, player: &str) -> Vec<&WorldName> {
@@ -70,6 +111,43 @@ impl PerWorldInventory {
     pub fn is_empty(&self) -> bool {
         self.buckets.is_empty()
     }
+
+    fn persist(&self) -> Result<(), InventoryError> {
+        let Some(path) = self.path.as_ref() else {
+            return Ok(());
+        };
+        let file = InventoriesFile {
+            entries: self
+                .buckets
+                .iter()
+                .map(|((player, world), inventory)| InventoryEntry {
+                    player: player.clone(),
+                    world: world.clone(),
+                    inventory: inventory.clone(),
+                })
+                .collect(),
+        };
+        let text = toml::to_string_pretty(&file)
+            .map_err(|error| InventoryError(format!("could not serialize inventories: {error}")))?;
+        write_atomic(path, &text)
+    }
+}
+
+fn write_atomic(path: &Path, text: &str) -> Result<(), InventoryError> {
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            InventoryError(format!("could not create {}: {error}", parent.display()))
+        })?;
+    }
+    let temporary = path.with_extension("toml.tmp");
+    std::fs::write(&temporary, text).map_err(|error| {
+        InventoryError(format!("could not write {}: {error}", temporary.display()))
+    })?;
+    std::fs::rename(&temporary, path)
+        .map_err(|error| InventoryError(format!("could not replace {}: {error}", path.display())))
 }
 
 impl InventoryIsolation for PerWorldInventory {
@@ -81,7 +159,7 @@ impl InventoryIsolation for PerWorldInventory {
     ) -> Result<(), InventoryError> {
         self.buckets
             .insert((player.to_string(), world.clone()), inventory.clone());
-        Ok(())
+        self.persist()
     }
 
     fn load(&mut self, player: &str, world: &WorldName) -> Result<Inventory, InventoryError> {
@@ -94,6 +172,6 @@ impl InventoryIsolation for PerWorldInventory {
 
     fn purge_world(&mut self, world: &WorldName) -> Result<(), InventoryError> {
         self.buckets.retain(|(_, stored), _| stored != world);
-        Ok(())
+        self.persist()
     }
 }

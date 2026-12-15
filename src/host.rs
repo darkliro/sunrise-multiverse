@@ -15,6 +15,9 @@ impl std::error::Error for HostError {}
 
 pub trait WorldHost {
     fn world_directory_exists(&self, name: &WorldName) -> bool;
+    fn world_importable(&mut self, name: &WorldName) -> bool {
+        self.world_directory_exists(name)
+    }
     fn create_world(&mut self, name: &WorldName, settings: &WorldSettings)
     -> Result<(), HostError>;
     fn load_world(&mut self, name: &WorldName, settings: &WorldSettings) -> Result<(), HostError>;

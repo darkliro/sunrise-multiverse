@@ -3,7 +3,10 @@ mod common;
 use std::sync::Arc;
 
 use common::TempDir;
-use sunrise_multiverse::{Actor, MultiversePlugin, WorldManagerService};
+use sunrise_multiverse::{
+    Actor, Inventory, InventoryIsolation, MultiversePlugin, PerWorldInventory, WorldManagerService,
+    WorldName,
+};
 use sunrise_plugin_sdk::actor::VecMessageSink;
 use sunrise_plugin_sdk::prelude::{
     CommandActor, CommandResult, LiveServerHost, PluginManager, PluginState, SdkError, SdkResult,
@@ -111,6 +114,64 @@ fn worlds_are_created_unloaded_and_deleted_on_the_server() -> SdkResult<()> {
     assert!(!service.world_names().contains(&"gamma".to_string()));
 
     assert!(has_world(&host, "alpha"));
+    Ok(())
+}
+
+#[test]
+fn import_loads_an_unloaded_world_through_the_chunk_world_host() -> SdkResult<()> {
+    let dir = TempDir::new("sdk-import");
+    let plugin = MultiversePlugin::new();
+    let service = plugin.service();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+
+    let mut host = host_with_data_dir(&dir);
+    manager.enable_all(&mut host)?;
+    assert!(!has_world(&host, "legacy"), "world starts unloaded");
+
+    run(&service, &mut host, "/mv import legacy normal")?;
+    assert!(
+        has_world(&host, "legacy"),
+        "import should call ChunkWorldHost::load_world for an unloaded world"
+    );
+    assert_eq!(service.world_names(), vec!["legacy".to_string()]);
+    assert!(service.world_uuid("legacy").is_some());
+    Ok(())
+}
+
+#[test]
+fn persisted_inventories_file_survives_plugin_re_enable() -> SdkResult<()> {
+    let dir = TempDir::new("sdk-inventory-persist");
+    let path = dir
+        .path()
+        .join(MultiversePlugin::NAME)
+        .join("inventories.toml");
+    let alpha =
+        WorldName::parse("alpha").map_err(|error| SdkError::PluginError(error.to_string()))?;
+    {
+        let mut store = PerWorldInventory::open(&path)
+            .map_err(|error| SdkError::PluginError(error.to_string()))?;
+        store
+            .save("Steve", &alpha, &Inventory::with_items(["diamond_sword"]))
+            .map_err(|error| SdkError::PluginError(error.to_string()))?;
+    }
+
+    let plugin = MultiversePlugin::new();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+    let mut host = host_with_data_dir(&dir);
+    manager.enable_all(&mut host)?;
+    manager.disable_all(&mut host)?;
+    manager.enable_all(&mut host)?;
+
+    let mut reopened =
+        PerWorldInventory::open(&path).map_err(|error| SdkError::PluginError(error.to_string()))?;
+    assert_eq!(
+        reopened
+            .load("Steve", &alpha)
+            .map_err(|error| SdkError::PluginError(error.to_string()))?,
+        Inventory::with_items(["diamond_sword"])
+    );
     Ok(())
 }
 

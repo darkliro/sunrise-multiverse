@@ -325,7 +325,7 @@ impl<H: WorldHost> MultiverseEngine<H> {
         if self.registry.contains(&args.name) {
             return Err(MultiverseError::WorldExists(args.name.to_string()));
         }
-        if !self.host.world_directory_exists(&args.name) {
+        if !self.host.world_importable(&args.name) {
             return Err(MultiverseError::WorldNotOnDisk(args.name.to_string()));
         }
         let mut settings = WorldSettings {
