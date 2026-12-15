@@ -7,7 +7,7 @@ use sunrise_multiverse::{Actor, MultiversePlugin, WorldManagerService};
 use sunrise_plugin_sdk::actor::VecMessageSink;
 use sunrise_plugin_sdk::prelude::{
     CommandActor, CommandResult, LiveServerHost, PluginManager, PluginState, SdkError, SdkResult,
-    ServerContext,
+    ServerContext, WorldId,
 };
 
 fn host_with_data_dir(dir: &TempDir) -> LiveServerHost {
@@ -177,5 +177,79 @@ fn disabling_the_plugin_leaves_no_registrations_or_worlds_behind() -> SdkResult<
     assert!(host.folia().folia_handle().is_empty());
     assert!(service.is_empty());
     assert!(!has_world(&host, "alpha"));
+    Ok(())
+}
+
+#[test]
+fn adopts_chunk_world_host_and_tracks_world_uuids_until_disable() -> SdkResult<()> {
+    let dir = TempDir::new("sdk-adopt");
+    let plugin = MultiversePlugin::new();
+    let service = plugin.service();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+    let mut host = host_with_data_dir(&dir);
+    assert!(ServerContext::chunk_world_host(&mut host).is_some());
+    manager.enable_all(&mut host)?;
+    assert!(service.has_owner());
+
+    run(&service, &mut host, "/mv create alpha normal")?;
+    let id = WorldId::new("alpha").map_err(|error| SdkError::PluginError(error.to_string()))?;
+    let host_uuid = host
+        .chunk_world_host()
+        .and_then(|chunks| chunks.world_uuid(&id))
+        .expect("host tracks the created world uuid");
+    assert_eq!(service.world_uuid("alpha"), Some(host_uuid));
+    assert!(has_world(&host, "alpha"));
+
+    manager.disable_all(&mut host)?;
+    assert_eq!(
+        manager.state(MultiversePlugin::NAME),
+        Some(&PluginState::Disabled)
+    );
+    assert!(!service.has_owner());
+    assert!(service.world_uuid("alpha").is_none());
+    assert!(service.is_empty());
+    assert!(!has_world(&host, "alpha"));
+    assert_eq!(host.commands().command_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn falls_back_without_chunk_world_host_and_cleans_up_on_disable() -> SdkResult<()> {
+    let dir = TempDir::new("sdk-fallback");
+    let plugin = MultiversePlugin::new();
+    let service = plugin.service();
+    let mut manager = PluginManager::new();
+    manager.register(Box::new(plugin))?;
+    let mut host = common::ForeignHost::new();
+    host.set_data_dir(dir.path());
+    manager.enable_all(&mut host)?;
+    assert_eq!(
+        manager.state(MultiversePlugin::NAME),
+        Some(&PluginState::Enabled)
+    );
+    assert!(!service.has_owner());
+
+    let mut list_sink = VecMessageSink::new();
+    let listed = host.dispatch_command("/mv list", &mut list_sink)?;
+    assert!(matches!(listed, CommandResult::Ok(_)), "{listed:?}");
+
+    let mut create_sink = VecMessageSink::new();
+    let created = host.dispatch_command("/mv create alpha normal", &mut create_sink)?;
+    assert!(matches!(created, CommandResult::Error(_)), "{created:?}");
+    assert!(service.world_names().is_empty());
+
+    manager.disable_plugin(MultiversePlugin::NAME, &mut host)?;
+    assert_eq!(
+        manager.state(MultiversePlugin::NAME),
+        Some(&PluginState::Disabled)
+    );
+    assert!(!service.has_owner());
+    assert!(service.is_empty());
+    assert_eq!(host.commands().command_count(), 0);
+
+    manager.enable_all(&mut host)?;
+    assert!(!service.has_owner());
+    manager.disable_all(&mut host)?;
     Ok(())
 }

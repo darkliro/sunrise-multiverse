@@ -8,7 +8,7 @@ use sunrise_plugin_sdk::chunk_world::{ChunkTicketOwner, WorldCreateOptions};
 use sunrise_plugin_sdk::prelude::{
     ApiVersion, ArgSpec, ArgumentType, CommandActor, CommandContext, CommandResult, CommandSpec,
     Difficulty, GameRuleValue as SdkGameRuleValue, Location, Plugin, PluginContext, PluginMeta,
-    SdkError, SdkResult, ServerContext, WorldId,
+    SdkError, SdkResult, ServerContext, WorldId, WorldUuid,
 };
 
 use crate::config::WorldsFile;
@@ -42,6 +42,7 @@ struct ServiceState {
     config_path: Option<PathBuf>,
     pending: Option<PendingDelete>,
     owner: Option<ChunkTicketOwner>,
+    uuids: BTreeMap<String, WorldUuid>,
 }
 
 impl Default for ServiceState {
@@ -51,6 +52,7 @@ impl Default for ServiceState {
             config_path: None,
             pending: None,
             owner: None,
+            uuids: BTreeMap::new(),
         }
     }
 }
@@ -105,6 +107,22 @@ impl WorldManagerService {
         self.lock().owner = Some(owner);
     }
 
+    pub fn clear_owner(&self) {
+        self.lock().owner = None;
+    }
+
+    pub fn has_owner(&self) -> bool {
+        self.lock().owner.is_some()
+    }
+
+    pub fn replace_uuids(&self, uuids: BTreeMap<String, WorldUuid>) {
+        self.lock().uuids = uuids;
+    }
+
+    pub fn world_uuid(&self, name: &str) -> Option<WorldUuid> {
+        self.lock().uuids.get(&name.to_ascii_lowercase()).copied()
+    }
+
     pub fn configure(&self, registry: WorldRegistry, config_path: PathBuf) {
         let mut state = self.lock();
         state.registry = registry;
@@ -143,9 +161,9 @@ impl WorldManagerService {
                 }
             }
         }
-        self.save()?;
+        let saved = self.save();
         self.clear();
-        Ok(())
+        saved
     }
 
     pub fn dispatch(
@@ -157,8 +175,9 @@ impl WorldManagerService {
         let mut state = self.lock();
         let owner = state.owner.clone();
         let registry = std::mem::take(&mut state.registry);
+        let mut uuids = std::mem::take(&mut state.uuids);
         let mut engine = MultiverseEngine::from_registry(
-            ServerHost::new(server, owner),
+            ServerHost::new(server, owner, &mut uuids),
             registry,
             state.config_path.clone(),
         );
@@ -167,6 +186,7 @@ impl WorldManagerService {
         let (registry, pending) = engine.into_parts();
         state.registry = registry;
         state.pending = pending;
+        state.uuids = uuids;
         result
     }
 
@@ -228,17 +248,27 @@ impl Plugin for MultiversePlugin {
             SdkError::ConfigError(format!("could not create {}: {error}", data_dir.display()))
         })?;
         let path = data_dir.join("worlds.toml");
-        let owner = ctx.chunk_ticket_owner();
+        let owner = if ctx.server().chunk_world_host().is_some() {
+            Some(ctx.chunk_ticket_owner())
+        } else {
+            None
+        };
+        let mut uuids = BTreeMap::new();
         let registry = {
             let engine = MultiverseEngine::open(
-                ServerHost::new(ctx.server(), Some(owner.clone())),
+                ServerHost::new(ctx.server(), owner.clone(), &mut uuids),
                 path.clone(),
             )
                 .map_err(|error| SdkError::PluginError(error.to_string()))?;
             engine.into_registry()
         };
-        self.service.set_owner(owner);
+        if let Some(owner) = owner {
+            self.service.set_owner(owner);
+        } else {
+            self.service.clear_owner();
+        }
         self.service.configure(registry, path);
+        self.service.replace_uuids(uuids);
 
         ctx.register_service(Arc::clone(&self.service))?;
 
@@ -318,10 +348,15 @@ struct ServerHost<'a> {
     server: &'a mut dyn ServerContext,
     players: BTreeMap<String, WorldName>,
     owner: Option<ChunkTicketOwner>,
+    uuids: &'a mut BTreeMap<String, WorldUuid>,
 }
 
 impl<'a> ServerHost<'a> {
-    fn new(server: &'a mut dyn ServerContext, owner: Option<ChunkTicketOwner>) -> Self {
+    fn new(
+        server: &'a mut dyn ServerContext,
+        owner: Option<ChunkTicketOwner>,
+        uuids: &'a mut BTreeMap<String, WorldUuid>,
+    ) -> Self {
         let mut players = BTreeMap::new();
         for reference in server.online_players() {
             let mut world = None;
@@ -334,7 +369,7 @@ impl<'a> ServerHost<'a> {
                 players.insert(reference.name, world);
             }
         }
-        Self { server, players, owner }
+        Self { server, players, owner, uuids }
     }
 
     fn world_id(name: &WorldName) -> Result<WorldId, HostError> {
@@ -396,11 +431,13 @@ impl WorldHost for ServerHost<'_> {
             .owner
             .clone()
             .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
-        self.server
+        let uuid = self
+            .server
             .chunk_world_host()
             .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
             .create_world(&owner, &id, WorldCreateOptions::new())
             .map_err(|error| HostError(error.to_string()))?;
+        self.uuids.insert(name.key(), uuid);
         self.apply(name, settings)
     }
 
@@ -412,11 +449,21 @@ impl WorldHost for ServerHost<'_> {
                 .owner
                 .clone()
                 .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
-            self.server
+            let uuid = self
+                .server
                 .chunk_world_host()
                 .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
                 .create_world(&owner, &id, WorldCreateOptions::new())
                 .map_err(|error| HostError(error.to_string()))?;
+            self.uuids.insert(name.key(), uuid);
+        } else {
+            let uuid = self
+                .server
+                .chunk_world_host()
+                .and_then(|host| host.world_uuid(&id));
+            if let Some(uuid) = uuid {
+                self.uuids.insert(name.key(), uuid);
+            }
         }
         self.apply(name, settings)
     }
@@ -433,7 +480,10 @@ impl WorldHost for ServerHost<'_> {
             .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
             .unload_world(&owner, &id)
         {
-            Ok(true) => Ok(()),
+            Ok(true) => {
+                self.uuids.remove(&name.key());
+                Ok(())
+            }
             Ok(false) => Err(HostError(format!(
                 "world '{}' is not loaded on the server",
                 name.as_str()
@@ -448,12 +498,16 @@ impl WorldHost for ServerHost<'_> {
             .owner
             .clone()
             .ok_or_else(|| HostError("world lifecycle requires a plugin owner".to_owned()))?;
-        self.server
+        let deleted = self
+            .server
             .chunk_world_host()
             .ok_or_else(|| HostError("chunk world host is unavailable".to_owned()))?
             .delete_world(&owner, &id)
-            .map(|_| ())
-            .map_err(|error| HostError(error.to_string()))
+            .map_err(|error| HostError(error.to_string()))?;
+        if deleted {
+            self.uuids.remove(&name.key());
+        }
+        Ok(())
     }
 
     fn apply_settings(
@@ -533,6 +587,7 @@ fn sdk_rule(value: GameRuleValue) -> SdkGameRuleValue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sunrise_plugin_sdk::manager::PluginManager;
     use sunrise_plugin_sdk::prelude::LiveServerHost;
 
     #[test]
@@ -546,9 +601,19 @@ mod tests {
 
     #[test]
     fn console_dispatch_creates_and_lists_worlds() {
-        let service = WorldManagerService::new();
-        let console = Actor::console();
+        let dir = std::env::temp_dir().join(format!(
+            "sunrise-multiverse-dispatch-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = MultiversePlugin::new();
+        let service = plugin.service();
+        let mut manager = PluginManager::new();
+        manager.register(Box::new(plugin)).expect("plugin registers");
         let mut host = LiveServerHost::new();
+        host.server_mut().set_data_dir(&dir);
+        manager.enable_all(&mut host).expect("plugin enables");
+        let console = Actor::console();
         let created = service.dispatch(&mut host, &console, "/mv create alpha normal");
         let Ok(created) = created else {
             panic!("console should be allowed to create worlds: {created:?}");
@@ -566,6 +631,8 @@ mod tests {
             panic!("console should be allowed to list worlds: {listed:?}");
         };
         assert!(listed.messages[0].contains("alpha [default, loaded]"));
+        manager.disable_all(&mut host).expect("plugin disables");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -574,5 +641,51 @@ mod tests {
         let mut host = LiveServerHost::new();
         let denied = service.dispatch(&mut host, &Actor::player("Steve"), "/mv list");
         assert!(matches!(denied, Err(MultiverseError::PermissionDenied(_))));
+    }
+}
+
+#[cfg(test)]
+mod generation_tests {
+    use super::*;
+    use sunrise_plugin_sdk::manager::PluginManager;
+    use sunrise_plugin_sdk::prelude::LiveServerHost;
+
+    #[test]
+    fn reenable_mints_new_owner_generation_and_revokes_old_owner() -> SdkResult<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "sunrise-multiverse-generation-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plugin = MultiversePlugin::new();
+        let service = plugin.service();
+        let mut manager = PluginManager::new();
+        manager.register(Box::new(plugin))?;
+        let mut host = LiveServerHost::new();
+        host.server_mut().set_data_dir(&dir);
+        manager.enable_all(&mut host)?;
+        let old_owner = service.lock().owner.clone().expect("owner adopted");
+        assert_eq!(old_owner.plugin_name(), MultiversePlugin::NAME);
+        let id = WorldId::new("alpha").map_err(|error| SdkError::PluginError(error.to_string()))?;
+        let created = host
+            .chunk_world_host()
+            .expect("chunk host")
+            .create_world(&old_owner, &id, WorldCreateOptions::new());
+        assert!(created.is_ok(), "{created:?}");
+        manager.disable_plugin(MultiversePlugin::NAME, &mut host)?;
+        assert!(service.lock().owner.is_none());
+        assert!(service.lock().uuids.is_empty());
+        let stale = host
+            .chunk_world_host()
+            .expect("chunk host")
+            .create_world(&old_owner, &id, WorldCreateOptions::new());
+        assert!(stale.is_err(), "old generation owner must be revoked");
+        manager.enable_plugin(MultiversePlugin::NAME, &mut host)?;
+        let new_owner = service.lock().owner.clone().expect("new owner");
+        assert_eq!(new_owner.plugin_name(), MultiversePlugin::NAME);
+        assert_ne!(new_owner.generation(), old_owner.generation());
+        manager.disable_all(&mut host)?;
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

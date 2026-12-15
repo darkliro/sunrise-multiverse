@@ -39,3 +39,538 @@ impl Drop for TempDir {
         std::fs::remove_dir_all(&self.path).ok();
     }
 }
+
+use std::time::Duration;
+
+use sunrise_plugin_sdk::actor::{CommandActor, MessageSink};
+use sunrise_plugin_sdk::admin::{BanList, BanType, OperatorList, Whitelist};
+use sunrise_plugin_sdk::capabilities::BatchHost;
+use sunrise_plugin_sdk::command::{
+    CommandDispatcher, CommandHandler, CommandOwner, CommandSpec, TabCompleter,
+};
+use sunrise_plugin_sdk::component::Component;
+use sunrise_plugin_sdk::config::{ConfigStore, MemoryConfigStore};
+use sunrise_plugin_sdk::entity::EntityId;
+use sunrise_plugin_sdk::error::{SdkError, SdkResult};
+use sunrise_plugin_sdk::event::EventBus;
+use sunrise_plugin_sdk::feedback::{FeedbackSink, RecordingFeedbackSink};
+use sunrise_plugin_sdk::folia::{
+    AsyncOnceTask, AsyncRepeatingTask, AsyncScheduler, EntityScheduler, FoliaHost, FoliaOwner,
+    FoliaSchedulerHandle, FoliaTaskId, GlobalRegionScheduler, OnceTask, RegionScheduler,
+    RepeatingTask, TestFoliaScheduler,
+};
+use sunrise_plugin_sdk::identity::{PlayerId, PlayerRef, WorldId};
+use sunrise_plugin_sdk::lifecycle::{PluginLogger, RecordingLogger};
+use sunrise_plugin_sdk::permission::{AllowAll, PermissionProvider};
+use sunrise_plugin_sdk::player::{OfflinePlayer, Player};
+use sunrise_plugin_sdk::plugin::{CommandResult, ServiceRegistry};
+use sunrise_plugin_sdk::recipe::RecipeRegistry;
+use sunrise_plugin_sdk::scheduler::TestScheduler;
+use sunrise_plugin_sdk::scoreboard::Scoreboard;
+use sunrise_plugin_sdk::server::{
+    CommandHost, DynScheduler, MAX_DISPATCH_DEPTH, PluginHost, ServerContext,
+};
+use sunrise_plugin_sdk::spatial::ChunkPos;
+use sunrise_plugin_sdk::world::World;
+
+/// Bare host implementing every required seam with plain in-crate primitives.
+pub struct ForeignHost {
+    commands: CommandDispatcher,
+    services: ServiceRegistry,
+    event_bus: EventBus,
+    scheduler: TestScheduler,
+    folia: TestFoliaScheduler,
+    feedback: RecordingFeedbackSink,
+    permissions: AllowAll,
+    config: MemoryConfigStore,
+    logger: RecordingLogger,
+    data_dir: PathBuf,
+    scoreboard: Scoreboard,
+    ban_list: BanList,
+    whitelist: Whitelist,
+    operators: OperatorList,
+    recipes: RecipeRegistry,
+    broadcasts: Vec<Component>,
+    dispatch_depth: usize,
+}
+
+impl Default for ForeignHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ForeignHost {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            commands: CommandDispatcher::new(),
+            services: ServiceRegistry::new(),
+            event_bus: EventBus::new(),
+            scheduler: TestScheduler::new(),
+            folia: TestFoliaScheduler::new(),
+            feedback: RecordingFeedbackSink::new(),
+            permissions: AllowAll,
+            config: MemoryConfigStore::new(),
+            logger: RecordingLogger::new(),
+            data_dir: PathBuf::from("foreign-host-data"),
+            scoreboard: Scoreboard::new(),
+            ban_list: BanList::new(BanType::Name),
+            whitelist: Whitelist::new(false),
+            operators: OperatorList::new(),
+            recipes: RecipeRegistry::new(),
+            broadcasts: Vec::new(),
+            dispatch_depth: 0,
+        }
+    }
+
+    pub fn set_data_dir(&mut self, dir: impl Into<PathBuf>) {
+        self.data_dir = dir.into();
+    }
+
+    #[must_use]
+    pub fn commands(&self) -> &CommandDispatcher {
+        &self.commands
+    }
+
+    #[must_use]
+    pub fn broadcasts(&self) -> &[Component] {
+        &self.broadcasts
+    }
+
+    /// Dispatches `line` as the console, temporarily lifting the dispatcher out so the command
+    /// handler can borrow this host mutably.
+    pub fn dispatch_command(
+        &mut self,
+        line: &str,
+        sink: &mut dyn MessageSink,
+    ) -> SdkResult<CommandResult> {
+        let dispatcher = std::mem::take(&mut self.commands);
+        let result = dispatcher.dispatch(&CommandActor::console(), self, line, sink);
+        self.commands = dispatcher;
+        result
+    }
+}
+
+impl ServerContext for ForeignHost {
+    fn with_world(&mut self, _id: &WorldId, _f: &mut dyn FnMut(&mut dyn World)) -> bool {
+        false
+    }
+
+    /// This double has no batch engine, and saying so explicitly is what every host must do:
+    /// the accessor has no default, so omitting it would not compile (see the `compile_fail`
+    /// doctest on `ServerContext::batch_host`).
+    fn batch_host(&mut self) -> Option<&mut dyn BatchHost> {
+        None
+    }
+
+    fn chunk_world_host(
+        &mut self,
+    ) -> Option<&mut dyn sunrise_plugin_sdk::chunk_world::ChunkWorldHost> {
+        None
+    }
+
+    fn display_host(&mut self) -> Option<&mut dyn sunrise_plugin_sdk::display::DisplayHost> {
+        None
+    }
+
+    fn inventory_tx_host(
+        &mut self,
+    ) -> Option<&mut dyn sunrise_plugin_sdk::inventory_tx::InventoryTxHost> {
+        None
+    }
+
+    fn network_host(&mut self) -> Option<&mut dyn sunrise_plugin_sdk::network::NetworkHost> {
+        None
+    }
+
+    fn custom_entity_host(
+        &mut self,
+    ) -> Option<&mut dyn sunrise_plugin_sdk::custom_entity::CustomEntityHost> {
+        None
+    }
+
+    fn effect_host(&mut self) -> Option<&mut dyn sunrise_plugin_sdk::effect::EffectHost> {
+        None
+    }
+
+    fn hologram_host(&mut self) -> Option<&mut dyn sunrise_plugin_sdk::hologram::HologramHost> {
+        None
+    }
+
+    fn player_by_entity(&self, _id: EntityId) -> Option<PlayerId> {
+        None
+    }
+
+    fn is_primary_thread(&self) -> bool {
+        true
+    }
+
+    fn tick_phase(&self) -> sunrise_plugin_sdk::server::TickPhase {
+        sunrise_plugin_sdk::server::TickPhase::Idle
+    }
+
+    fn world_ids(&self) -> Vec<WorldId> {
+        Vec::new()
+    }
+
+    fn online_players(&self) -> Vec<PlayerRef> {
+        Vec::new()
+    }
+
+    fn with_player(&mut self, _id: PlayerId, _f: &mut dyn FnMut(&mut dyn Player)) -> bool {
+        false
+    }
+
+    fn player_by_name(&self, _name: &str) -> Option<PlayerId> {
+        None
+    }
+
+    fn online_player_ids(&self) -> Vec<PlayerId> {
+        Vec::new()
+    }
+
+    fn offline_player(&self, _id: PlayerId) -> Option<&dyn OfflinePlayer> {
+        None
+    }
+
+    fn offline_player_by_name(&self, _name: &str) -> Option<&dyn OfflinePlayer> {
+        None
+    }
+
+    fn broadcast(&mut self, msg: &Component) {
+        self.broadcasts.push(msg.clone());
+    }
+
+    fn feedback_mut(&mut self) -> &mut dyn FeedbackSink {
+        &mut self.feedback
+    }
+
+    fn permissions(&self) -> &dyn PermissionProvider {
+        &self.permissions
+    }
+
+    fn permissions_mut(&mut self) -> &mut dyn PermissionProvider {
+        &mut self.permissions
+    }
+
+    fn config(&self) -> &dyn ConfigStore {
+        &self.config
+    }
+
+    fn logger(&self) -> &dyn PluginLogger {
+        &self.logger
+    }
+
+    fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    fn folia_handle(&self) -> FoliaSchedulerHandle {
+        self.folia.folia_handle()
+    }
+
+    fn scheduler_mut(&mut self) -> &mut dyn DynScheduler {
+        &mut self.scheduler
+    }
+
+    fn services(&self) -> &ServiceRegistry {
+        &self.services
+    }
+
+    fn services_mut(&mut self) -> &mut ServiceRegistry {
+        &mut self.services
+    }
+
+    fn scoreboard(&self) -> &Scoreboard {
+        &self.scoreboard
+    }
+
+    fn scoreboard_mut(&mut self) -> &mut Scoreboard {
+        &mut self.scoreboard
+    }
+
+    fn ban_list_mut(&mut self) -> &mut BanList {
+        &mut self.ban_list
+    }
+
+    fn whitelist_mut(&mut self) -> &mut Whitelist {
+        &mut self.whitelist
+    }
+
+    fn operators_mut(&mut self) -> &mut OperatorList {
+        &mut self.operators
+    }
+
+    fn register_command(
+        &mut self,
+        owner: CommandOwner<'_>,
+        spec: CommandSpec,
+        handler: CommandHandler,
+    ) -> SdkResult<()> {
+        self.commands.register(owner, spec, handler)
+    }
+
+    fn register_command_with_completer(
+        &mut self,
+        owner: CommandOwner<'_>,
+        spec: CommandSpec,
+        handler: CommandHandler,
+        completer: TabCompleter,
+    ) -> SdkResult<()> {
+        self.commands
+            .register_with_completer(owner, spec, handler, completer)
+    }
+
+    fn recipes_mut(&mut self) -> &mut RecipeRegistry {
+        &mut self.recipes
+    }
+
+    fn event_bus(&self) -> &EventBus {
+        &self.event_bus
+    }
+
+    fn event_bus_mut(&mut self) -> &mut EventBus {
+        &mut self.event_bus
+    }
+
+    fn global_scheduler_mut(&mut self) -> &mut dyn GlobalRegionScheduler {
+        &mut self.folia
+    }
+
+    fn region_scheduler_mut(&mut self) -> &mut dyn RegionScheduler {
+        &mut self.folia
+    }
+
+    fn entity_scheduler_mut(&mut self) -> &mut dyn EntityScheduler {
+        &mut self.folia
+    }
+
+    fn async_scheduler_mut(&mut self) -> &mut dyn AsyncScheduler {
+        &mut self.folia
+    }
+
+    fn dispatch_depth(&self) -> usize {
+        self.dispatch_depth
+    }
+
+    fn enter_dispatch(&mut self) -> SdkResult<()> {
+        if self.dispatch_depth >= MAX_DISPATCH_DEPTH {
+            return Err(SdkError::PluginError(format!(
+                "max event dispatch depth ({MAX_DISPATCH_DEPTH}) exceeded"
+            )));
+        }
+        self.dispatch_depth += 1;
+        Ok(())
+    }
+
+    fn exit_dispatch(&mut self) {
+        self.dispatch_depth = self.dispatch_depth.saturating_sub(1);
+    }
+}
+
+impl CommandHost for ForeignHost {
+    fn commands_mut(&mut self) -> &mut CommandDispatcher {
+        &mut self.commands
+    }
+}
+
+impl FoliaHost for ForeignHost {
+    fn cancel_plugin(&mut self, plugin: &str) -> usize {
+        self.folia.cancel_all_for_plugin(plugin)
+    }
+}
+
+impl PluginHost for ForeignHost {
+    fn cancel_plugin_tasks(&mut self, name: &str) -> usize {
+        self.scheduler.cancel_plugin_tasks(name)
+    }
+
+    fn revoke_plugin_generations(&mut self, name: &str) {
+        let _ = self.scheduler.cancel_plugin_tasks(name);
+        let _ = self.folia.cancel_all_for_plugin(name);
+    }
+}
+
+impl GlobalRegionScheduler for ForeignHost {
+    fn run(&mut self, owner: &FoliaOwner, task: OnceTask) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as GlobalRegionScheduler>::run(&mut self.folia, owner, task)
+    }
+
+    fn run_delayed(
+        &mut self,
+        owner: &FoliaOwner,
+        delay: u64,
+        task: OnceTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as GlobalRegionScheduler>::run_delayed(
+            &mut self.folia,
+            owner,
+            delay,
+            task,
+        )
+    }
+
+    fn run_at_fixed_rate(
+        &mut self,
+        owner: &FoliaOwner,
+        delay: u64,
+        period: u64,
+        task: RepeatingTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as GlobalRegionScheduler>::run_at_fixed_rate(
+            &mut self.folia,
+            owner,
+            delay,
+            period,
+            task,
+        )
+    }
+
+    fn cancel(&mut self, owner: &FoliaOwner, id: FoliaTaskId) -> SdkResult<()> {
+        <TestFoliaScheduler as GlobalRegionScheduler>::cancel(&mut self.folia, owner, id)
+    }
+}
+
+impl RegionScheduler for ForeignHost {
+    fn run(
+        &mut self,
+        owner: &FoliaOwner,
+        world: WorldId,
+        chunk: ChunkPos,
+        task: OnceTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as RegionScheduler>::run(&mut self.folia, owner, world, chunk, task)
+    }
+
+    fn run_delayed(
+        &mut self,
+        owner: &FoliaOwner,
+        world: WorldId,
+        chunk: ChunkPos,
+        delay: u64,
+        task: OnceTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as RegionScheduler>::run_delayed(
+            &mut self.folia,
+            owner,
+            world,
+            chunk,
+            delay,
+            task,
+        )
+    }
+
+    fn run_at_fixed_rate(
+        &mut self,
+        owner: &FoliaOwner,
+        world: WorldId,
+        chunk: ChunkPos,
+        delay: u64,
+        period: u64,
+        task: RepeatingTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as RegionScheduler>::run_at_fixed_rate(
+            &mut self.folia,
+            owner,
+            world,
+            chunk,
+            delay,
+            period,
+            task,
+        )
+    }
+
+    fn cancel(&mut self, owner: &FoliaOwner, id: FoliaTaskId) -> SdkResult<()> {
+        <TestFoliaScheduler as RegionScheduler>::cancel(&mut self.folia, owner, id)
+    }
+}
+
+impl EntityScheduler for ForeignHost {
+    fn run(
+        &mut self,
+        owner: &FoliaOwner,
+        entity: EntityId,
+        task: OnceTask,
+        retired: Option<OnceTask>,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as EntityScheduler>::run(&mut self.folia, owner, entity, task, retired)
+    }
+
+    fn run_delayed(
+        &mut self,
+        owner: &FoliaOwner,
+        entity: EntityId,
+        delay: u64,
+        task: OnceTask,
+        retired: Option<OnceTask>,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as EntityScheduler>::run_delayed(
+            &mut self.folia,
+            owner,
+            entity,
+            delay,
+            task,
+            retired,
+        )
+    }
+
+    fn run_at_fixed_rate(
+        &mut self,
+        owner: &FoliaOwner,
+        entity: EntityId,
+        delay: u64,
+        period: u64,
+        task: RepeatingTask,
+        retired: Option<OnceTask>,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as EntityScheduler>::run_at_fixed_rate(
+            &mut self.folia,
+            owner,
+            entity,
+            delay,
+            period,
+            task,
+            retired,
+        )
+    }
+
+    fn cancel(&mut self, owner: &FoliaOwner, id: FoliaTaskId) -> SdkResult<()> {
+        <TestFoliaScheduler as EntityScheduler>::cancel(&mut self.folia, owner, id)
+    }
+}
+
+impl AsyncScheduler for ForeignHost {
+    fn run_now(&mut self, owner: &FoliaOwner, task: AsyncOnceTask) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as AsyncScheduler>::run_now(&mut self.folia, owner, task)
+    }
+
+    fn run_delayed(
+        &mut self,
+        owner: &FoliaOwner,
+        delay: Duration,
+        task: AsyncOnceTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as AsyncScheduler>::run_delayed(&mut self.folia, owner, delay, task)
+    }
+
+    fn run_at_fixed_rate(
+        &mut self,
+        owner: &FoliaOwner,
+        delay: Duration,
+        period: Duration,
+        task: AsyncRepeatingTask,
+    ) -> SdkResult<FoliaTaskId> {
+        <TestFoliaScheduler as AsyncScheduler>::run_at_fixed_rate(
+            &mut self.folia,
+            owner,
+            delay,
+            period,
+            task,
+        )
+    }
+
+    fn cancel(&mut self, owner: &FoliaOwner, id: FoliaTaskId) -> SdkResult<()> {
+        <TestFoliaScheduler as AsyncScheduler>::cancel(&mut self.folia, owner, id)
+    }
+}
