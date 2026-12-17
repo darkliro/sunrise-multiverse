@@ -1,0 +1,47 @@
+name = "Sunrise Multiverse"
+summary = "Clean-room Multiverse-Core-compatible world manager for Sunrise servers."
+description = '''
+# Sunrise Multiverse
+
+A clean-room, transport-agnostic implementation compatible with [Multiverse-Core](https://github.com/Multiverse/Multiverse-Core) for Sunrise servers, with zero upstream Java code.
+
+## Features
+
+- **World lifecycle** — create, import, load, unload and delete worlds with environment, generator, seed, difficulty and gamemode.
+- **Settings and validation** — spawn location, PvP, difficulty, environment, gamemodes and the vanilla gamerule catalog, validated before touching the server.
+- **`worlds.toml`** — parse, validate, serialize and write atomically with case-insensitive duplicate detection.
+- **Registry** — case-insensitive world names, load state, default world and per-world `WorldUuid` tracking.
+- **Inventory isolation** — bundled `PerWorldInventory` persisting one bucket per (player, world) in `inventories.toml`.
+- **Delete confirmation** — `/mv delete` arms a pending delete completed by `/mv confirm` within 30 seconds.
+
+## Commands
+
+All commands run under `/mv` (alias `/multiverse`). Console is treated as an administrator.
+
+| Subcommand | Permission | Description |
+|---|---|---|
+| `/mv create <world> <environment> [-g ...] [-s ...] [-d ...] [-m ...]` | `multiverse.core.create` | Creates and loads a new world |
+| `/mv import <world> <environment>` | `multiverse.core.import` | Adopts an existing world folder |
+| `/mv load <world>` / `/mv unload <world>` | `multiverse.core.load` / `unload` | Loads or unloads a registered world |
+| `/mv delete <world>` / `/mv confirm` | `multiverse.core.delete` / `confirm` | Arms and completes a world deletion |
+| `/mv tp [player] <world>[:x,y,z[:yaw,pitch]]` | `multiverse.core.tp` | Teleports to a world or coordinate |
+| `/mv list` / `/mv info <world>` | `multiverse.core.list` / `info` | Lists worlds or reports settings |
+| `/mv modify <world> set\|reset <property> [value]` | `multiverse.core.modify` | Changes a world setting |
+| `/mv gamerule <rule> <value> [-w <world>]` | `multiverse.core.gamerule` | Sets a gamerule |
+| `/mv reload` | `multiverse.core.reload` | Re-reads and validates `worlds.toml` |
+
+## Requirements
+
+- Sunrise server with plugin API 0.2.
+- Built against `sunrise-plugin-sdk` 8.1.2 (API 8.0).
+'''
+authors = ["darkliro"]
+license = "MIT"
+homepage = "https://github.com/darkliro/sunrise-multiverse"
+issues = "https://github.com/darkliro/sunrise-multiverse/issues"
+icon = "icon.png"
+categories = ["worldgen", "transportation"]
+
+[[screenshots]]
+path = "overview.png"
+caption = "Sunrise Multiverse overview"
