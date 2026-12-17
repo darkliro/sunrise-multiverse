@@ -1,6 +1,6 @@
 # sunrise-multiverse
 
-A first-party, transport-agnostic [Multiverse-Core](https://github.com/Multiverse/Multiverse-Core)-parity world manager for [Sunrise](https://github.com/sunrise-org/sunrise) servers.
+A clean-room, transport-agnostic implementation compatible with [Multiverse-Core](https://github.com/Multiverse/Multiverse-Core) for [Sunrise](https://github.com/sunrise-org/sunrise) servers. It contains zero upstream Java code.
 
 Multiverse-Core is the Bukkit plugin that owns world creation, loading, teleporting and per-world settings. `sunrise-multiverse` owns the same surface without Bukkit: a validated world registry, `worlds.toml`, the `/mv` parser and dispatcher, and the per-world inventory isolation seam. Filesystem and server operations go through the [`WorldHost`](src/host.rs) trait, so the whole command surface is testable without a running server.
 
@@ -29,7 +29,7 @@ Built against [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-
 
 The binding drives the live `ServerContext`: worlds are created, loaded, unloaded and deleted through `ChunkWorldHost`, teleports go through the player handle, and every mutation is written back to `worlds.toml`. On enable it adopts a `ChunkTicketOwner`, tracks each world's `WorldUuid`, opens `<data_dir>/worlds.toml` and `<data_dir>/inventories.toml`, and registers the service and command. On disable it unloads the tracked worlds, saves `worlds.toml`, and forgets all registry, owner and UUID state.
 
-`Cargo.toml` requires `sunrise-plugin-sdk ^8.1.2` (local path dependency) and `Cargo.lock` pins 8.1.2. The plugin declares `ApiVersion::new(8, 0)`, which SDK 8.x hosts accept.
+`Cargo.toml` pins `sunrise-plugin-sdk` to the `v8.1.2` git tag and `Cargo.lock` resolves 8.1.2. The plugin declares `ApiVersion::new(8, 0)`, which SDK 8.x hosts accept.
 
 ## Commands
 
@@ -83,7 +83,7 @@ let worlds = service.world_names();
 
 ## Building
 
-Requires Rust 1.95 and edition 2024. The crate depends on a local `../sunrise-plugin-sdk` checkout, so clone [`sunrise-plugin-sdk`](https://github.com/darkliro/sunrise-plugin-sdk) next to this repository before building.
+Requires Rust 1.95 and edition 2024. `Cargo` fetches `sunrise-plugin-sdk` from the pinned `v8.1.2` git tag; no local sibling checkout is needed.
 
 ## Testing
 

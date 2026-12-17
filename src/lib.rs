@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 //! `sunrise-multiverse`: transport-agnostic Multiverse-Core-parity world management for Sunrise.
 //!
 //! The crate is host-agnostic: [`host::WorldHost`] performs the filesystem and server

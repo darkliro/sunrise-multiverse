@@ -252,26 +252,12 @@ impl Plugin for MultiversePlugin {
 
     fn on_enable(&mut self, ctx: &mut PluginContext<'_>) -> SdkResult<()> {
         let data_dir = ctx.data_dir();
-        std::fs::create_dir_all(&data_dir).map_err(|error| {
-            SdkError::ConfigError(format!("could not create {}: {error}", data_dir.display()))
-        })?;
-        let path = data_dir.join("worlds.toml");
-        PerWorldInventory::open(data_dir.join("inventories.toml"))
-            .map_err(|error| SdkError::PluginError(error.to_string()))?;
         let owner = if ctx.server().chunk_world_host().is_some() {
             Some(ctx.chunk_ticket_owner())
         } else {
             None
         };
-        let mut uuids = BTreeMap::new();
-        let registry = {
-            let engine = MultiverseEngine::open(
-                ServerHost::new(ctx.server(), owner.clone(), &mut uuids),
-                path.clone(),
-            )
-            .map_err(|error| SdkError::PluginError(error.to_string()))?;
-            engine.into_registry()
-        };
+        let (registry, path, uuids) = load_persisted_state(&data_dir, ctx.server(), owner.clone())?;
         if let Some(owner) = owner {
             self.service.set_owner(owner);
         } else {
@@ -299,6 +285,27 @@ impl Plugin for MultiversePlugin {
             .shutdown(ctx.server())
             .map_err(|error| SdkError::PluginError(error.to_string()))
     }
+}
+
+fn load_persisted_state(
+    data_dir: &std::path::Path,
+    server: &mut dyn ServerContext,
+    owner: Option<ChunkTicketOwner>,
+) -> SdkResult<(WorldRegistry, PathBuf, BTreeMap<String, WorldUuid>)> {
+    std::fs::create_dir_all(data_dir).map_err(|error| {
+        SdkError::ConfigError(format!("could not create {}: {error}", data_dir.display()))
+    })?;
+    let path = data_dir.join("worlds.toml");
+    PerWorldInventory::open(data_dir.join("inventories.toml"))
+        .map_err(|error| SdkError::PluginError(error.to_string()))?;
+    let mut uuids = BTreeMap::new();
+    let registry = {
+        let engine =
+            MultiverseEngine::open(ServerHost::new(server, owner, &mut uuids), path.clone())
+                .map_err(|error| SdkError::PluginError(error.to_string()))?;
+        engine.into_registry()
+    };
+    Ok((registry, path, uuids))
 }
 
 /// Bridges the SDK actor/permission pair onto the engine's [`Actor`].

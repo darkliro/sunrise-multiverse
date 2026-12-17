@@ -9,9 +9,12 @@ publish = false
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-sunrise-plugin-sdk = { path = "../sunrise-plugin-sdk", version = "8.1.2" }
+sunrise-plugin-sdk = { git = "https://github.com/darkliro/sunrise-plugin-sdk", tag = "v8.1.2" }
 toml = "1"
 
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
